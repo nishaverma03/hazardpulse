@@ -1,0 +1,4 @@
+hazard:
+  target: dev
+  outputs:
+    dev: {type: postgres, host: db, port: 5432, user: hazard, password: hazard, dbname: hazard, schema: analytics, threads: 2}

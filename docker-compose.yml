@@ -1,0 +1,26 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment: {POSTGRES_USER: hazard, POSTGRES_PASSWORD: hazard, POSTGRES_DB: hazard}
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U hazard"]
+      interval: 5s
+      retries: 20
+  airflow:
+    build: .
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["./dags:/opt/airflow/dags", "./dbt:/opt/airflow/dbt"]
+    depends_on: {db: {condition: service_healthy}}
+  dashboard:
+    build: ./dashboard
+    ports: ["127.0.0.1:8501:8501"]
+    depends_on: {db: {condition: service_healthy}}
+volumes:
+  pgdata:

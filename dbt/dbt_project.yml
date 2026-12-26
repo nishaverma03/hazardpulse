@@ -1,0 +1,6 @@
+name: hazard
+version: "1.0"
+profile: hazard
+models:
+  hazard:
+    +materialized: view

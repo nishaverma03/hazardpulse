@@ -1,0 +1,14 @@
+version: 2
+sources:
+  - name: app
+    schema: public
+    tables: [{name: events}, {name: sites}]
+models:
+  - name: stg_events
+    columns:
+      - {name: event_id, tests: [unique, not_null]}
+      - {name: lat, tests: [not_null]}
+      - {name: lon, tests: [not_null]}
+  - name: site_risk
+    columns:
+      - {name: site, tests: [unique, not_null]}
