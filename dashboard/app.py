@@ -112,7 +112,7 @@ with overview:
             layers.append(pdk.Layer("TextLayer", data=sites, get_position="[lon, lat]", get_text="name",
                                     get_size=13, get_color=[94, 234, 212], get_pixel_offset=[0, 22]))
         st.pydeck_chart(pdk.Deck(layers=layers, map_provider="carto", map_style="dark",
-                                 initial_view_state=pdk.ViewState(latitude=25, longitude=0, zoom=0.9),
+                                 initial_view_state=pdk.ViewState(latitude=20, longitude=10, zoom=0.15),
                                  tooltip={"text": "{title}\n{category}"}), height=520)
         st.caption("◯ Teal ring: 500 km monitored zone · 🔴 Earthquake · 🟠 Wildfire · 🔵 Storm · refreshes every minute")
     with right:
@@ -137,13 +137,13 @@ with analytics:
             x=alt.X("magnitude:Q", bin=alt.Bin(step=0.5), title="Magnitude"),
             y=alt.Y("count()", title="Events")), use_container_width=True)
     st.markdown("**Site exposure** (all stored events)")
-    st.dataframe(risk.sort_values("nearby_events", ascending=False), hide_index=True,
-                 use_container_width=True, column_config={
-                     "site": "Site",
-                     "nearby_events": st.column_config.ProgressColumn(
-                         "Nearby events", format="%d", min_value=0,
-                         max_value=max(int(risk["nearby_events"].max()), 1)),
-                     "max_magnitude": st.column_config.NumberColumn("Max magnitude", format="%.1f")})
+    table = risk.sort_values("nearby_events", ascending=False)
+    st.dataframe(pd.DataFrame({
+        "Site": table["site"],
+        "Status": table["nearby_events"].map(lambda n: "⚠️ Activity nearby" if n else "✅ Clear"),
+        "Nearby events": table["nearby_events"],
+        "Max magnitude": table["max_magnitude"].map(lambda m: "–" if pd.isna(m) else f"{m:.1f}")}),
+        hide_index=True, use_container_width=True)
 
 with health:
     st.markdown("**Source freshness**")
@@ -151,4 +151,26 @@ with health:
         "source": "Source", "snapshots": "Raw snapshots kept (7 days)",
         "last_load": st.column_config.DatetimeColumn("Last successful load (UTC)",
                                                      format="DD MMM, HH:mm", timezone="UTC")})
+    st.markdown("**Data quality checks**")
+    checks = {
+        "Event IDs are unique": not events["event_id"].duplicated().any(),
+        "Coordinates are present": bool(events[["lat", "lon"]].notna().all().all()),
+        "Earthquakes have a magnitude": bool(events.loc[is_quake, "magnitude"].notna().all()),
+        "Sources loaded in the last 25 minutes": age <= 25}
+    for col, (name, ok) in zip(st.columns(len(checks)), checks.items()):
+        col.markdown(f'<div class="card"><div class="label">{name}</div><div class="value">'
+                     f'{"✅ Pass" if ok else "❌ Fail"}</div></div>', unsafe_allow_html=True)
+
+    st.markdown("**Records received per load** (last 24 hours)")
+    volume = query("""SELECT fetched_at, source, jsonb_array_length(payload->'features') AS records
+                      FROM raw_feeds WHERE fetched_at > now() - interval '24 hours'""")
+    st.altair_chart(alt.Chart(volume).mark_line(point=True).encode(
+        x=alt.X("fetched_at:T", title=None), y=alt.Y("records:Q", title="Records"),
+        color=alt.Color("source:N", title=None)), use_container_width=True)
+
+    st.markdown("**Alert log**")
+    log = query("""SELECT a.sent_at, a.site, e.title FROM alerts a
+                   JOIN events e USING (event_id) ORDER BY a.sent_at DESC LIMIT 20""")
+    st.dataframe(log, hide_index=True, use_container_width=True,
+                 column_config={"sent_at": "Processed at", "site": "Site", "title": "Event"})
     st.caption("USGS + NASA EONET → Airflow → PostgreSQL/PostGIS → dbt → Streamlit")
