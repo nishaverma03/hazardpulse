@@ -1,10 +1,45 @@
+import time
+from html import escape
+
+import altair as alt
 import pandas as pd
 import psycopg2
+import pydeck as pdk
 import streamlit as st
 
-st.title("HazardPulse")
+st.set_page_config(page_title="HazardPulse", page_icon="🌍", layout="wide")
+
+st.markdown("""<style>
+.block-container {padding-top: 3rem; max-width: 1500px;}
+.top {display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #263044; padding-bottom:14px; margin-bottom:18px;}
+.brand {font-size:1.7rem; font-weight:700;} .sub {color:#8b97ad; font-size:.85rem;}
+.pill {border-radius:20px; padding:5px 14px; font-size:.8rem; font-weight:600;}
+.live {background:#0f3b2c; color:#4ade80;} .stale {background:#43320c; color:#fbbf24;}
+.card {background:#161c2a; border:1px solid #263044; border-radius:10px; padding:14px 18px;}
+.label {color:#8b97ad; font-size:.75rem; text-transform:uppercase; letter-spacing:.08em;}
+.value {font-size:1.9rem; font-weight:700;}
+.item {border-left:3px solid; padding:6px 10px; margin-bottom:8px; background:#161c2a; font-size:.85rem;}
+</style>""", unsafe_allow_html=True)
+
+st.session_state.loaded_at = time.time()
 
 
+@st.fragment(run_every=60)
+def auto_refresh():
+    if time.time() - st.session_state.loaded_at >= 55:
+        st.rerun()
+
+
+auto_refresh()
+
+COLORS = {"Earthquake": "#ff6b57", "Wildfires": "#ffb020", "Severe Storms": "#4aa3ff", "Volcanoes": "#b47cff"}
+
+
+def rgb(hex_color):
+    return [int(hex_color[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+@st.cache_data(ttl=60)
 def query(sql):
     conn = psycopg2.connect("host=db dbname=hazard user=hazard password=hazard")
     try:
@@ -16,15 +51,104 @@ def query(sql):
 
 
 try:
-    events = query("SELECT * FROM analytics.stg_events ORDER BY event_time DESC")
-    risk = query("SELECT * FROM analytics.site_risk ORDER BY nearby_events DESC")
+    events = query("SELECT * FROM analytics.stg_events")
+    risk = query("SELECT * FROM analytics.site_risk")
+    sites = query("SELECT * FROM sites")
+    loads = query("SELECT source, max(fetched_at) AS last_load, count(*) AS snapshots FROM raw_feeds GROUP BY source")
 except psycopg2.Error:
-    st.info("No data yet. Wait for the first Airflow run, then refresh.")
+    st.info("Waiting for the first pipeline run. Refresh in a minute.")
     st.stop()
 
-st.metric("Events stored", len(events))
-st.map(events, latitude="lat", longitude="lon")
-st.subheader("Risk by site")
-st.dataframe(risk, hide_index=True)
-st.subheader("Latest events")
-st.dataframe(events[["event_time", "category", "title"]].head(50), hide_index=True)
+events["event_time"] = pd.to_datetime(events["event_time"], utc=True)
+events["magnitude"] = pd.to_numeric(events["magnitude"])
+last = pd.to_datetime(loads["last_load"], utc=True).min()
+age = int((pd.Timestamp.now(tz="UTC") - last).total_seconds() // 60)
+status, text = ("live", "● LIVE") if age <= 25 else ("stale", "● DATA DELAYED")
+
+st.markdown(f"""<div class="top"><div><div class="brand">🌍 HazardPulse</div>
+<div class="sub">Global hazard intelligence · oldest source updated {age} min ago</div></div>
+<span class="pill {status}">{text}</span></div>""", unsafe_allow_html=True)
+
+with st.sidebar:
+    st.subheader("Filters")
+    options = sorted(events["category"].unique())
+    chosen = st.multiselect("Category", options, default=options)
+    min_mag = st.slider("Minimum earthquake magnitude", 2.5, 8.0, 2.5, 0.1)
+    zones = st.toggle("Show monitored zones", True)
+    st.caption("USGS · NASA EONET")
+
+is_quake = events["category"] == "Earthquake"
+view = events[events["category"].isin(chosen) & (~is_quake | (events["magnitude"] >= min_mag))].copy()
+view["color"] = view["category"].map(lambda c: COLORS.get(c, "#50dca0"))
+top_mag = view["magnitude"].max()
+
+for col, (label, value) in zip(st.columns(4), [
+        ("Events tracked", len(view)),
+        ("Magnitude 4.5+", int((view["magnitude"] >= 4.5).sum())),
+        ("Peak magnitude", "–" if pd.isna(top_mag) else f"{top_mag:.1f}"),
+        ("Sites affected", f"{int((risk['nearby_events'] > 0).sum())} of {len(risk)}")]):
+    col.markdown(f'<div class="card"><div class="label">{label}</div><div class="value">{value}</div></div>',
+                 unsafe_allow_html=True)
+
+st.write("")
+overview, analytics, health = st.tabs(["Live overview", "Analytics", "Pipeline health"])
+
+with overview:
+    left, right = st.columns([3, 1])
+    with left:
+        points = view[["lat", "lon", "title", "category"]].copy()
+        points["fill"] = view["color"].map(rgb)
+        points["size"] = view["magnitude"].fillna(4) ** 2 * 6000
+        layers = [pdk.Layer("ScatterplotLayer", data=points, get_position="[lon, lat]",
+                            get_fill_color="fill", get_radius="size", radius_min_pixels=4,
+                            radius_max_pixels=20, opacity=0.8, pickable=True)]
+        if zones:
+            rings = sites.assign(radius=sites["radius_km"] * 1000, title=sites["name"], category="Monitored site")
+            layers.insert(0, pdk.Layer("ScatterplotLayer", data=rings, get_position="[lon, lat]",
+                                       get_radius="radius", radius_min_pixels=9, filled=True,
+                                       get_fill_color=[45, 212, 191, 40], stroked=True,
+                                       get_line_color=[45, 212, 191], line_width_min_pixels=2, pickable=True))
+        if zones:
+            layers.append(pdk.Layer("TextLayer", data=sites, get_position="[lon, lat]", get_text="name",
+                                    get_size=13, get_color=[94, 234, 212], get_pixel_offset=[0, 22]))
+        st.pydeck_chart(pdk.Deck(layers=layers, map_provider="carto", map_style="dark",
+                                 initial_view_state=pdk.ViewState(latitude=25, longitude=0, zoom=0.9),
+                                 tooltip={"text": "{title}\n{category}"}), height=520)
+        st.caption("◯ Teal ring: 500 km monitored zone · 🔴 Earthquake · 🟠 Wildfire · 🔵 Storm · refreshes every minute")
+    with right:
+        st.markdown("**Priority feed**")
+        order = view.sort_values(["magnitude", "event_time"], ascending=False, na_position="last")
+        for e in order.head(7).itertuples():
+            st.markdown(f'<div class="item" style="border-color:{e.color}">{escape(str(e.title))}<br>'
+                        f'<span class="sub">{e.event_time:%d %b, %H:%M} UTC</span></div>',
+                        unsafe_allow_html=True)
+
+with analytics:
+    a, b = st.columns(2)
+    scale = alt.Scale(domain=list(COLORS), range=list(COLORS.values()))
+    with a:
+        st.markdown("**Category mix**")
+        st.altair_chart(alt.Chart(view).mark_arc(innerRadius=70).encode(
+            theta="count()", color=alt.Color("category:N", scale=scale, title=None),
+            tooltip=["category:N", "count()"]), use_container_width=True)
+    with b:
+        st.markdown("**Earthquake magnitude distribution**")
+        st.altair_chart(alt.Chart(view[view["category"] == "Earthquake"]).mark_bar(color="#ff6b57").encode(
+            x=alt.X("magnitude:Q", bin=alt.Bin(step=0.5), title="Magnitude"),
+            y=alt.Y("count()", title="Events")), use_container_width=True)
+    st.markdown("**Site exposure** (all stored events)")
+    st.dataframe(risk.sort_values("nearby_events", ascending=False), hide_index=True,
+                 use_container_width=True, column_config={
+                     "site": "Site",
+                     "nearby_events": st.column_config.ProgressColumn(
+                         "Nearby events", format="%d", min_value=0,
+                         max_value=max(int(risk["nearby_events"].max()), 1)),
+                     "max_magnitude": st.column_config.NumberColumn("Max magnitude", format="%.1f")})
+
+with health:
+    st.markdown("**Source freshness**")
+    st.dataframe(loads, hide_index=True, use_container_width=True, column_config={
+        "source": "Source", "snapshots": "Raw snapshots kept (7 days)",
+        "last_load": st.column_config.DatetimeColumn("Last successful load (UTC)",
+                                                     format="DD MMM, HH:mm", timezone="UTC")})
+    st.caption("USGS + NASA EONET → Airflow → PostgreSQL/PostGIS → dbt → Streamlit")
