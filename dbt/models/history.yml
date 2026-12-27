@@ -1,0 +1,9 @@
+version: 2
+sources:
+  - name: history
+    schema: public
+    tables: [{name: quake_history}]
+models:
+  - name: quake_monthly
+    columns:
+      - {name: month, tests: [unique, not_null]}
