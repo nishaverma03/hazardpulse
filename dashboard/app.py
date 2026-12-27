@@ -1,4 +1,6 @@
+import json
 import time
+import urllib.request
 from html import escape
 
 import altair as alt
@@ -91,7 +93,7 @@ for col, (label, value) in zip(st.columns(4), [
                  unsafe_allow_html=True)
 
 st.write("")
-overview, analytics, health = st.tabs(["Live overview", "Analytics", "Pipeline health"])
+live, overview, analytics, health = st.tabs(["⚡ Live now", "Overview", "Analytics", "Pipeline health"])
 
 with overview:
     left, right = st.columns([3, 1])
@@ -174,3 +176,35 @@ with health:
     st.dataframe(log, hide_index=True, use_container_width=True,
                  column_config={"sent_at": "Processed at", "site": "Site", "title": "Event"})
     st.caption("USGS + NASA EONET → Airflow → PostgreSQL/PostGIS → dbt → Streamlit")
+
+
+@st.fragment(run_every=30)
+def live_section():
+    url = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            features = json.load(response)["features"]
+    except OSError:
+        st.warning("Can't reach USGS right now. Trying again in 30 seconds.")
+        return
+    now = pd.Timestamp.now(tz="UTC")
+    rows = sorted((f["properties"] for f in features if f["properties"]["mag"] is not None),
+                  key=lambda p: p["time"], reverse=True)
+    st.caption(f"Direct from USGS, separate from the stored pipeline data · checked {now:%H:%M:%S} UTC")
+    a, b, c = st.columns(3)
+    ago = lambda p: max(int((now.timestamp() - p["time"] / 1000) // 60), 0)
+    for col, label, value in ((a, "Quakes in the past hour", len(rows)),
+                              (b, "Strongest", f"{max(p['mag'] for p in rows):.1f}" if rows else "–"),
+                              (c, "Most recent", f"{ago(rows[0])} min ago" if rows else "–")):
+        col.markdown(f'<div class="card"><div class="label">{label}</div><div class="value">{value}</div></div>',
+                     unsafe_allow_html=True)
+    st.write("")
+    for p in rows[:12]:
+        color = "#ff6b57" if p["mag"] >= 4.5 else "#ffb020" if p["mag"] >= 2.5 else "#2dd4bf"
+        st.markdown(f'<div class="item" style="border-color:{color}"><b>M {p["mag"]:.1f}</b> · '
+                    f'{escape(str(p["place"]))} <span class="sub">· {ago(p)} min ago</span></div>',
+                    unsafe_allow_html=True)
+
+
+with live:
+    live_section()
