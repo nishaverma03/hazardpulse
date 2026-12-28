@@ -21,6 +21,12 @@ st.markdown("""<style>
 .label {color:#8b97ad; font-size:.75rem; text-transform:uppercase; letter-spacing:.08em;}
 .value {font-size:1.9rem; font-weight:700;}
 .item {border-left:3px solid; padding:6px 10px; margin-bottom:8px; background:#161c2a; font-size:.85rem;}
+.stApp {background: radial-gradient(circle at top right, #16233f 0%, #0b0f19 45%);}
+.top {background: linear-gradient(110deg,#17233d,#111827); border:1px solid #2b3a58; border-radius:16px; padding:22px 26px;}
+.brand {font-size:2.3rem; letter-spacing:-.02em;}
+.card {background: linear-gradient(160deg,#1a2438,#121826); border-top:3px solid #2dd4bf; min-height:105px;}
+.stTabs [data-baseweb="tab"] p {font-size:1rem; font-weight:600;}
+header[data-testid="stHeader"] {background:transparent;}
 </style>""", unsafe_allow_html=True)
 
 st.session_state.loaded_at = time.time()
@@ -93,7 +99,7 @@ for col, (label, value) in zip(st.columns(4), [
                  unsafe_allow_html=True)
 
 st.write("")
-live, overview, analytics, health = st.tabs(["⚡ Live now", "Overview", "Analytics", "Pipeline health"])
+overview, live, analytics, health = st.tabs(["🗺️ Global map", "⚡ Live now", "📊 Analytics", "🩺 Pipeline health"])
 
 with overview:
     left, right = st.columns([3, 1])
@@ -199,6 +205,15 @@ def live_section():
         col.markdown(f'<div class="card"><div class="label">{label}</div><div class="value">{value}</div></div>',
                      unsafe_allow_html=True)
     st.write("")
+    points = pd.DataFrame([{"lon": f["geometry"]["coordinates"][0], "lat": f["geometry"]["coordinates"][1],
+                            "title": f["properties"]["title"], "size": max(f["properties"]["mag"], 1) ** 2 * 20000}
+                           for f in features if f["properties"]["mag"] is not None],
+                          columns=["lon", "lat", "title", "size"])
+    st.pydeck_chart(pdk.Deck(
+        layers=[pdk.Layer("ScatterplotLayer", data=points, get_position="[lon, lat]", get_radius="size",
+                          radius_min_pixels=6, get_fill_color=[45, 212, 191, 180], pickable=True)],
+        map_provider="carto", map_style="dark", tooltip={"text": "{title}"},
+        initial_view_state=pdk.ViewState(latitude=25, longitude=-60, zoom=0.5)), height=380)
     for p in rows[:12]:
         color = "#ff6b57" if p["mag"] >= 4.5 else "#ffb020" if p["mag"] >= 2.5 else "#2dd4bf"
         st.markdown(f'<div class="item" style="border-color:{color}"><b>M {p["mag"]:.1f}</b> · '
