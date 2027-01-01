@@ -8,6 +8,7 @@ import pandas as pd
 import psycopg2
 import pydeck as pdk
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(page_title="HazardPulse", page_icon="🌍", layout="wide")
 
@@ -27,6 +28,15 @@ st.markdown("""<style>
 .card {background: linear-gradient(160deg,#1a2438,#121826); border-top:3px solid #2dd4bf; min-height:105px;}
 .stTabs [data-baseweb="tab"] p {font-size:1rem; font-weight:600;}
 header[data-testid="stHeader"] {background:transparent;}
+.stApp {background: radial-gradient(circle at 10% 0%,#3b0764 0%,transparent 40%), radial-gradient(circle at 90% 10%,#083344 0%,transparent 45%), #05060f;}
+.top {border:1px solid #7c3aed; box-shadow:0 0 45px rgba(124,58,237,.35);}
+.brand {font-size:3.2rem; font-weight:900; background:linear-gradient(90deg,#22d3ee,#a78bfa,#fb7185); -webkit-background-clip:text; -webkit-text-fill-color:transparent;}
+.card {border:1px solid rgba(34,211,238,.35); border-top:3px solid #22d3ee; box-shadow:0 0 24px rgba(34,211,238,.18); transition:transform .2s;}
+.card:hover {transform:translateY(-4px); box-shadow:0 0 34px rgba(167,139,250,.5);}
+.value {font-size:2.5rem; font-weight:900;}
+.item {border-radius:8px; border-left-width:4px;}
+.pill {animation:pulse 1.6s infinite;}
+@keyframes pulse {50% {box-shadow:0 0 18px currentColor;}}
 </style>""", unsafe_allow_html=True)
 
 st.session_state.loaded_at = time.time()
@@ -99,7 +109,7 @@ for col, (label, value) in zip(st.columns(4), [
                  unsafe_allow_html=True)
 
 st.write("")
-overview, live, analytics, health = st.tabs(["🗺️ Global map", "⚡ Live now", "📊 Analytics", "🩺 Pipeline health"])
+globe, overview, live, analytics, health = st.tabs(["🌐 3D globe", "🗺️ Global map", "⚡ Live now", "📊 Analytics", "🩺 Pipeline health"])
 
 with overview:
     left, right = st.columns([3, 1])
@@ -107,9 +117,13 @@ with overview:
         points = view[["lat", "lon", "title", "category"]].copy()
         points["fill"] = view["color"].map(rgb)
         points["size"] = view["magnitude"].fillna(4) ** 2 * 6000
-        layers = [pdk.Layer("ScatterplotLayer", data=points, get_position="[lon, lat]",
-                            get_fill_color="fill", get_radius="size", radius_min_pixels=4,
-                            radius_max_pixels=20, opacity=0.8, pickable=True)]
+        points["height"] = view["magnitude"].fillna(3) ** 3
+        layers = [
+            pdk.Layer("ScatterplotLayer", data=points, get_position="[lon, lat]", get_fill_color="fill",
+                      get_radius="size", radius_min_pixels=8, radius_max_pixels=30, opacity=0.25),
+            pdk.Layer("ColumnLayer", data=points, get_position="[lon, lat]", get_fill_color="fill",
+                      get_elevation="height", elevation_scale=12000, radius=170000,
+                      extruded=True, pickable=True)]
         if zones:
             rings = sites.assign(radius=sites["radius_km"] * 1000, title=sites["name"], category="Monitored site")
             layers.insert(0, pdk.Layer("ScatterplotLayer", data=rings, get_position="[lon, lat]",
@@ -120,8 +134,8 @@ with overview:
             layers.append(pdk.Layer("TextLayer", data=sites, get_position="[lon, lat]", get_text="name",
                                     get_size=13, get_color=[94, 234, 212], get_pixel_offset=[0, 22]))
         st.pydeck_chart(pdk.Deck(layers=layers, map_provider="carto", map_style="dark",
-                                 initial_view_state=pdk.ViewState(latitude=20, longitude=10, zoom=0.15),
-                                 tooltip={"text": "{title}\n{category}"}), height=520)
+                                 initial_view_state=pdk.ViewState(latitude=15, longitude=10, zoom=0.5, pitch=50, bearing=-8),
+                                 tooltip={"text": "{title}\n{category}"}), height=620)
         st.caption("◯ Teal ring: 500 km monitored zone · 🔴 Earthquake · 🟠 Wildfire · 🔵 Storm · refreshes every minute")
     with right:
         st.markdown("**Priority feed**")
@@ -223,3 +237,30 @@ def live_section():
 
 with live:
     live_section()
+
+
+GLOBE = """<div id="g" style="border:1px solid #334155;border-radius:18px;overflow:hidden;background:#02030a"></div>
+<script src="https://cdn.jsdelivr.net/npm/globe.gl@2.32.0/dist/globe.gl.min.js"></script>
+<script>
+const data = __DATA__;
+const el = document.getElementById('g');
+const img = 'https://cdn.jsdelivr.net/npm/three-globe@2.31.0/example/img/';
+const world = Globe()(el).width(el.clientWidth).height(640)
+  .globeImageUrl(img + 'earth-night.jpg').bumpImageUrl(img + 'earth-topology.png')
+  .backgroundImageUrl(img + 'night-sky.png').atmosphereColor('#22d3ee').atmosphereAltitude(0.22)
+  .pointsData(data).pointLat('lat').pointLng('lon').pointColor('color').pointRadius(0.5)
+  .pointAltitude(d => Math.pow(d.mag, 3) / 600).pointLabel('label')
+  .ringsData(data.filter(d => d.mag >= 4.5)).ringLat('lat').ringLng('lon')
+  .ringColor(d => () => d.color).ringMaxRadius(6).ringPropagationSpeed(2).ringRepeatPeriod(900);
+world.controls().autoRotate = true;
+world.controls().autoRotateSpeed = 0.7;
+world.pointOfView({lat: 20, lng: -100, altitude: 2.2});
+window.addEventListener('resize', () => world.width(el.clientWidth));
+</script>"""
+
+with globe:
+    spots = [{"lat": e.lat, "lon": e.lon, "color": e.color,
+              "mag": 3.0 if pd.isna(e.magnitude) else float(e.magnitude), "label": escape(str(e.title))}
+             for e in view.itertuples()]
+    components.html(GLOBE.replace("__DATA__", json.dumps(spots).replace("</", "<\\/")), height=660)
+    st.caption("Drag to rotate · scroll to zoom · hover for details · taller means stronger · rings mark M4.5+")
