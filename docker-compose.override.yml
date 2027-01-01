@@ -1,0 +1,6 @@
+services:
+  dashboard:
+    environment:
+      STREAMLIT_THEME_BASE: dark
+      STREAMLIT_THEME_PRIMARY_COLOR: "#2dd4bf"
+      STREAMLIT_CLIENT_TOOLBAR_MODE: minimal
